@@ -15,8 +15,6 @@ ports:
   8080/tcp: 8080
 ports_description:
   8080/tcp: Aqara bridge HTTP API
-map:
-  - homeassistant_config:rw
 options:
   app_id: ""
   app_key: ""
