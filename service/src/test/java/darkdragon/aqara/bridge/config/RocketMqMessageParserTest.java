@@ -6,6 +6,7 @@ import darkdragon.aqara.bridge.mq.RocketMqMessageParser;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -88,15 +89,122 @@ class RocketMqMessageParserTest {
     }
 
     @Test
-    void reportsWhyUnsupportedMessagesAreIgnored() throws Exception {
+    void relaysMessagesWithAnUnknownMsgTypeWhole() throws Exception {
         RocketMqMessageParser.ParseResult result = parser.parseDetailed("""
-                {"msgType":"device_online","data":[]}
+                {"msgType":"device_online","msgId":"m1","openId":"open","time":"1710000000000","data":[]}
                 """);
 
         assertThat(result.messageType()).isEqualTo("device_online");
-        assertThat(result.events()).isEmpty();
-        assertThat(result.ignoredReason()).isEqualTo("unsupported_msg_type");
-        assertThat(result.ignored()).isTrue();
+        assertThat(result.ignored()).isFalse();
+        assertThat(result.ignoredReason()).isNull();
+        assertThat(result.events()).hasSize(1);
+        AqaraEvent event = result.events().get(0);
+        assertThat(event.type()).isEqualTo("raw_message");
+        assertThat(event.subjectId()).isEqualTo("unknown");
+        assertThat(event.resourceId()).isEqualTo("raw_message.device_online");
+        assertThat(event.time()).isEqualTo(1710000000000L);
+        assertThat(event.statusCode()).isZero();
+        assertThat(event.msgId()).isEqualTo("m1");
+        assertThat(event.openId()).isEqualTo("open");
+        assertThat(event.triggerSource()).isNull();
+        assertThat(event.value()).isInstanceOf(Map.class);
+        assertThat(((Map<?, ?>) event.value()).get("msgType")).isEqualTo("device_online");
+    }
+
+    @Test
+    void relaysEventTypeNotificationsThatCarryNoMsgType() throws Exception {
+        RocketMqMessageParser.ParseResult result = parser.parseDetailed("""
+                {
+                  "openId": "open",
+                  "time": 1710000000123,
+                  "eventType": "gateway_online",
+                  "msgId": "evt-1",
+                  "data": {"did": "lumi1.gateway", "time": "1710000000"}
+                }
+                """);
+
+        assertThat(result.messageType()).isEqualTo("gateway_online");
+        assertThat(result.events()).hasSize(1);
+        AqaraEvent event = result.events().get(0);
+        assertThat(event.type()).isEqualTo("raw_message");
+        assertThat(event.subjectId()).isEqualTo("lumi1.gateway");
+        assertThat(event.resourceId()).isEqualTo("raw_message.gateway_online");
+        assertThat(event.time()).isEqualTo(1710000000123L);
+        Map<?, ?> value = (Map<?, ?>) event.value();
+        assertThat(value.get("eventType")).isEqualTo("gateway_online");
+        assertThat(((Map<?, ?>) value.get("data")).get("did")).isEqualTo("lumi1.gateway");
+    }
+
+    @Test
+    void relayedMessageKeepsEveryFieldOfATraitShapedItem() throws Exception {
+        RocketMqMessageParser.ParseResult result = parser.parseDetailed("""
+                {
+                  "msgId": "press-1",
+                  "openId": "open",
+                  "time": "1710000000456",
+                  "eventType": "some_future_type",
+                  "data": [
+                    "not an object",
+                    {
+                      "deviceId": "lumi3.doorbell",
+                      "endpointId": 9,
+                      "functionCode": "Doorbell",
+                      "traitCode": "ButtonEvent",
+                      "value": 1,
+                      "time": 1710000000400,
+                      "statusCode": 0
+                    }
+                  ]
+                }
+                """);
+
+        AqaraEvent event = result.events().get(0);
+        assertThat(event.subjectId()).isEqualTo("lumi3.doorbell");
+        assertThat(event.resourceId()).isEqualTo("raw_message.some_future_type");
+        Map<?, ?> value = (Map<?, ?>) event.value();
+        List<?> data = (List<?>) value.get("data");
+        assertThat(data).hasSize(2);
+        Map<?, ?> item = (Map<?, ?>) data.get(1);
+        assertThat(item.get("traitCode")).isEqualTo("ButtonEvent");
+        assertThat(item.get("endpointId")).isEqualTo(9);
+        assertThat(item.get("value")).isEqualTo(1);
+    }
+
+    @Test
+    void relaysMessagesWithNeitherMsgTypeNorEventType() throws Exception {
+        RocketMqMessageParser.ParseResult result = parser.parseDetailed("""
+                {"subjectId":"lumi1.root","time":"not a number","payload":{"a":1}}
+                """);
+
+        assertThat(result.messageType()).isNull();
+        AqaraEvent event = result.events().get(0);
+        assertThat(event.subjectId()).isEqualTo("lumi1.root");
+        assertThat(event.resourceId()).isEqualTo("raw_message.unknown");
+        assertThat(event.time()).isZero();
+        assertThat(event.msgId()).isNull();
+    }
+
+    @Test
+    void stillIgnoresPayloadsThatAreNotJsonObjects() throws Exception {
+        for (String payload : List.of("[1,2,3]", "\"text\"", "42", "null")) {
+            RocketMqMessageParser.ParseResult result = parser.parseDetailed(payload);
+
+            assertThat(result.events()).isEmpty();
+            assertThat(result.ignoredReason()).isEqualTo("unsupported_msg_type");
+            assertThat(result.ignored()).isTrue();
+        }
+    }
+
+    @Test
+    void supportedMessageTypesAreNotRelayedRaw() throws Exception {
+        RocketMqMessageParser.ParseResult result = parser.parseDetailed("""
+                {"msgType":"spec_report","data":[{"deviceId":"d","endpointId":"9","functionCode":"Doorbell",
+                  "traitCode":"ButtonEvent","value":0,"time":"1710000000000","statusCode":0}]}
+                """);
+
+        assertThat(result.events()).hasSize(1);
+        assertThat(result.events().get(0).type()).isEqualTo("spec_report");
+        assertThat(result.events().get(0).resourceId()).isEqualTo("9.Doorbell.ButtonEvent");
     }
 
     @Test

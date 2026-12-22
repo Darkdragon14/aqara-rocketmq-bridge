@@ -3,6 +3,7 @@ package darkdragon.aqara.bridge.web;
 import darkdragon.aqara.bridge.config.BridgeProperties;
 import darkdragon.aqara.bridge.model.HealthResponse;
 import darkdragon.aqara.bridge.mq.RocketMqHealth;
+import darkdragon.aqara.bridge.mq.RocketMqMessageParser;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -46,7 +47,7 @@ public class HealthController {
                 bridgeProperties.getBridgePublicUrl(),
                 bridgeProperties.getMqNamesrvAddr(),
                 rocketMqHealth.getLastError(),
-                List.of("resource_report", "spec_report"),
+                List.of("resource_report", "spec_report", RocketMqMessageParser.RAW_MESSAGE_TYPE),
                 bridgeProperties.getHeartbeatIntervalSeconds()
         );
     }
