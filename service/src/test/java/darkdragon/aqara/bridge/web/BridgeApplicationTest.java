@@ -52,6 +52,7 @@ class BridgeApplicationTest {
                 .jsonPath("$.assignedQueueCount").isEqualTo(0)
                 .jsonPath("$.capabilities[0]").isEqualTo("resource_report")
                 .jsonPath("$.capabilities[1]").isEqualTo("spec_report")
+                .jsonPath("$.capabilities[2]").isEqualTo("raw_message")
                 .jsonPath("$.heartbeatIntervalSeconds").isEqualTo(15);
     }
 
