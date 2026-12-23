@@ -43,6 +43,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
 
     private final BridgeProperties bridgeProperties;
     private final RocketMqMessageParser messageParser;
+    private final PushStatistics statistics;
     private final EventBroadcaster eventBroadcaster;
     private final RocketMqHealth rocketMqHealth;
     private final RocketMqConsumerFactory consumerFactory;
@@ -57,6 +58,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
     public AqaraRocketMqConsumer(
             BridgeProperties bridgeProperties,
             RocketMqMessageParser messageParser,
+            PushStatistics statistics,
             EventBroadcaster eventBroadcaster,
             RocketMqHealth rocketMqHealth,
             RocketMqConsumerFactory consumerFactory,
@@ -64,6 +66,7 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
     ) {
         this.bridgeProperties = bridgeProperties;
         this.messageParser = messageParser;
+        this.statistics = statistics;
         this.eventBroadcaster = eventBroadcaster;
         this.rocketMqHealth = rocketMqHealth;
         this.consumerFactory = consumerFactory;
@@ -336,8 +339,14 @@ public class AqaraRocketMqConsumer implements ApplicationRunner {
             for (MessageExt message : messages) {
                 rocketMqHealth.markRawMessageReceived();
                 try {
-                    String payload = new String(message.getBody(), StandardCharsets.UTF_8);
-                    RocketMqMessageParser.ParseResult result = messageParser.parseDetailed(payload);
+                    RocketMqMessageParser.ParseResult result = null;
+                    try {
+                        String payload = new String(message.getBody(), StandardCharsets.UTF_8);
+                        result = messageParser.parseDetailed(payload);
+                    } finally {
+                        // A malformed delivery still consumes a raw message.
+                        statistics.record(result);
+                    }
                     if (result.ignored()) {
                         rocketMqHealth.markMessageIgnored(result.messageType(), result.ignoredReason());
                         LOGGER.debug(

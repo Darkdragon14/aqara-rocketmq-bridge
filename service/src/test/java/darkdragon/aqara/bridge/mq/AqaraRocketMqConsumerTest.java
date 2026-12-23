@@ -3,6 +3,7 @@ package darkdragon.aqara.bridge.mq;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import darkdragon.aqara.bridge.config.BridgeProperties;
 import darkdragon.aqara.bridge.model.AqaraEvent;
 import darkdragon.aqara.bridge.stream.EventBroadcaster;
@@ -83,6 +84,7 @@ class AqaraRocketMqConsumerTest {
 
     private BridgeProperties properties;
     private RocketMqHealth health;
+    private final PushStatistics statistics = new PushStatistics(new ObjectMapper());
     private AqaraRocketMqConsumer rocketMqConsumer;
 
     @BeforeEach
@@ -92,6 +94,7 @@ class AqaraRocketMqConsumerTest {
         rocketMqConsumer = new AqaraRocketMqConsumer(
                 properties,
                 messageParser,
+                statistics,
                 eventBroadcaster,
                 health,
                 consumerFactory,
@@ -159,7 +162,7 @@ class AqaraRocketMqConsumerTest {
         );
         when(consumerFactory.create(anyString(), any())).thenReturn(consumer);
         when(messageParser.parseDetailed("payload")).thenReturn(
-                new RocketMqMessageParser.ParseResult("spec_report", List.of(event), null)
+                new RocketMqMessageParser.ParseResult("spec_report", event.msgId(), List.of(event), null)
         );
 
         rocketMqConsumer.run(mock(ApplicationArguments.class));
@@ -184,8 +187,8 @@ class AqaraRocketMqConsumerTest {
         message.setBody("payload".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         when(consumerFactory.create(anyString(), any())).thenReturn(consumer);
         when(messageParser.parseDetailed("payload")).thenReturn(
-                new RocketMqMessageParser.ParseResult("device_online", List.of(), "unsupported_msg_type")
-        );
+                new RocketMqMessageParser.ParseResult("device_online", "id", List.of(), "unsupported_msg_type")
+        ).thenThrow(new java.io.IOException("malformed"));
 
         rocketMqConsumer.run(mock(ApplicationArguments.class));
         ArgumentCaptor<MessageListenerConcurrently> listener =
@@ -200,6 +203,10 @@ class AqaraRocketMqConsumerTest {
         assertThat(health.getParsedMessageCount()).isZero();
         assertThat(health.getIgnoredMessageCount()).isOne();
         assertThat(health.getLastIgnoredReason()).isEqualTo("unsupported_msg_type");
+        assertThat(listener.getValue().consumeMessage(List.of(message), null))
+                .isEqualTo(ConsumeConcurrentlyStatus.RECONSUME_LATER);
+        assertThat(statistics.snapshot().rawMessageCount()).isEqualTo(2);
+        assertThat(statistics.snapshot().resources()).isEmpty();
     }
 
     @Test
@@ -213,7 +220,7 @@ class AqaraRocketMqConsumerTest {
         );
         when(consumerFactory.create(anyString(), any())).thenReturn(consumer);
         when(messageParser.parseDetailed("payload")).thenReturn(
-                new RocketMqMessageParser.ParseResult("spec_report", List.of(event), null)
+                new RocketMqMessageParser.ParseResult("spec_report", event.msgId(), List.of(event, event), null)
         );
         doThrow(new IllegalStateException("SSE publication failed"))
                 .when(eventBroadcaster).publish(event);
@@ -231,6 +238,8 @@ class AqaraRocketMqConsumerTest {
         assertThat(health.getPublishedEventCount()).isZero();
         assertThat(health.getProcessingErrorCount()).isOne();
         assertThat(health.getLastError()).isEqualTo("SSE publication failed");
+        assertThat(statistics.snapshot().resources().get(0).count()).isEqualTo(2);
+        assertThat(statistics.snapshot().duplicateMessages()).isZero();
     }
 
     @Test
@@ -454,6 +463,7 @@ class AqaraRocketMqConsumerTest {
         AqaraRocketMqConsumer deniedConsumer = new AqaraRocketMqConsumer(
                 deniedProperties,
                 messageParser,
+                statistics,
                 eventBroadcaster,
                 deniedHealth,
                 new RocketMqConsumerFactory(),
@@ -516,6 +526,7 @@ class AqaraRocketMqConsumerTest {
         AqaraRocketMqConsumer deniedConsumer = new AqaraRocketMqConsumer(
                 deniedProperties,
                 messageParser,
+                statistics,
                 eventBroadcaster,
                 deniedHealth,
                 new RocketMqConsumerFactory(),
@@ -571,6 +582,7 @@ class AqaraRocketMqConsumerTest {
         AqaraRocketMqConsumer reconnectingConsumer = new AqaraRocketMqConsumer(
                 reconnectProperties,
                 messageParser,
+                statistics,
                 eventBroadcaster,
                 reconnectHealth,
                 new RocketMqConsumerFactory(),

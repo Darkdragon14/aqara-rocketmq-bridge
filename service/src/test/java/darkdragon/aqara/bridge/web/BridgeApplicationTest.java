@@ -2,8 +2,11 @@ package darkdragon.aqara.bridge.web;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import darkdragon.aqara.bridge.model.AqaraEvent;
 import darkdragon.aqara.bridge.model.AqaraEventBatch;
+import darkdragon.aqara.bridge.mq.PushStatistics;
+import darkdragon.aqara.bridge.mq.RocketMqMessageParser;
 import darkdragon.aqara.bridge.stream.EventBroadcaster;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +16,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.slf4j.LoggerFactory;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -37,6 +41,42 @@ class BridgeApplicationTest {
 
     @Autowired
     private EventBroadcaster eventBroadcaster;
+
+    @Autowired
+    private PushStatistics statistics;
+
+    @Test
+    void protectedPathsRejectMissingOrIncorrectCredentialsEvenAfterPathNormalization() {
+        for (String path : List.of("/stats", "/stats;x=1", "/%73tats", "/stats/", "/events;x=1", "/%65vents")) {
+            webTestClient.get().uri(URI.create(path)).exchange().expectStatus().isUnauthorized();
+        }
+        webTestClient.get().uri("/stats").header(HttpHeaders.AUTHORIZATION, "Bearer wrong")
+                .exchange().expectStatus().isUnauthorized();
+        webTestClient.get().uri("/stats").header(HttpHeaders.AUTHORIZATION, "Bearer test-token", "Bearer wrong")
+                .exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void statsReturnOnlyAggregatesWithBearerToken(@Autowired RocketMqMessageParser parser,
+                                                 @Autowired ObjectMapper mapper) throws Exception {
+        statistics.record(parser.parseDetailed("""
+                {"msgType":"resource_report","msgId":"private-id","data":[
+                  {"subjectId":"sensor","resourceId":"r","statusCode":0,"value":"private-value"}]}
+                """));
+        String date = statistics.snapshot().dailyMessages().keySet().iterator().next();
+        byte[] body = webTestClient.get().uri("/stats").header(HttpHeaders.AUTHORIZATION, "Bearer test-token")
+                .exchange().expectStatus().isOk()
+                .expectHeader().valueEquals(HttpHeaders.CACHE_CONTROL, "no-store")
+                .expectBody().returnResult().getResponseBody();
+        var actual = mapper.readTree(body);
+        assertThat(actual.path("uptimeSeconds").isIntegralNumber()).isTrue();
+        assertThat(actual).isEqualTo(mapper.readTree("""
+                {"uptimeSeconds":%d,"rawMessageCount":1,"duplicateMessages":0,
+                 "dailyMessages":{"%s":1},"truncated":false,
+                 "resources":[{"subjectId":"sensor","resourceId":"r","count":1,"unchanged":0,
+                 "averageIntervalSeconds":null,"dailyEvents":{"%s":1}}]}
+                """.formatted(actual.path("uptimeSeconds").longValue(), date, date)));
+    }
 
     @Test
     void healthIncludesPublicUrlWithoutTopic() {
