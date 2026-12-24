@@ -6,8 +6,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -17,10 +22,12 @@ import java.util.concurrent.atomic.AtomicLong;
 public class EventBroadcaster {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EventBroadcaster.class);
+    private static final int HISTORY_LIMIT = 256;
 
     private final Object stateLock = new Object();
     private final AtomicLong cursor = new AtomicLong();
     private final ConcurrentMap<EventKey, VersionedEvent> latestEvents = new ConcurrentHashMap<>();
+    private final Map<EventKey, OccurrenceHistory> histories = new HashMap<>();
 
     public void publish(AqaraEvent event) {
         if (isBlank(event.subjectId()) || isBlank(event.resourceId())) {
@@ -67,15 +74,23 @@ public class EventBroadcaster {
                 );
                 return;
             }
+            OccurrenceHistory history = null;
+            if ("resource_report".equals(event.type()) && AqaraEvent.LOCK_DOOR_RESOURCE.equals(event.resourceId())) {
+                history = histories.computeIfAbsent(key, ignored -> new OccurrenceHistory());
+                if (!isBlank(event.msgId()) && history.contains(event)) {
+                    return;
+                }
+            }
             long nextCursor = cursor.incrementAndGet();
             long latestKnownTime = current == null ? 0L : current.latestKnownTime();
             if ("spec_report".equals(event.type())) {
                 latestKnownTime = Math.max(latestKnownTime, event.time());
             }
-            latestEvents.put(
-                    key,
-                    new VersionedEvent(nextCursor, event, latestKnownTime)
-            );
+            VersionedEvent update = new VersionedEvent(nextCursor, event, latestKnownTime);
+            latestEvents.put(key, update);
+            if (history != null) {
+                history.add(update);
+            }
         }
     }
 
@@ -98,8 +113,21 @@ public class EventBroadcaster {
                 return Optional.empty();
             }
 
-            List<AqaraEvent> events = latestEvents.values().stream()
-                    .filter(versionedEvent -> versionedEvent.cursor() > lastCursor && versionedEvent.cursor() <= batchCursor)
+            // Each SSE connection reads independently. Do not drain another client's history.
+            List<VersionedEvent> updates = new ArrayList<>();
+            latestEvents.forEach((key, latest) -> {
+                if (latest.cursor() <= lastCursor) {
+                    return;
+                }
+                OccurrenceHistory history = histories.get(key);
+                if (history != null) {
+                    history.appendSince(lastCursor, updates);
+                }
+                if (history == null || history.entries.getLast() != latest) {
+                    updates.add(latest);
+                }
+            });
+            List<AqaraEvent> events = updates.stream()
                     .sorted(Comparator.comparingLong(VersionedEvent::cursor))
                     .map(VersionedEvent::event)
                     .toList();
@@ -124,6 +152,40 @@ public class EventBroadcaster {
     }
 
     private record EventKey(String subjectId, String resourceId) {
+    }
+
+    private static final class OccurrenceHistory {
+        private final ArrayDeque<VersionedEvent> entries = new ArrayDeque<>();
+        private long lastEvictedCursor;
+
+        boolean contains(AqaraEvent candidate) {
+            return entries.stream().map(VersionedEvent::event).anyMatch(previous ->
+                    candidate.msgId().equals(previous.msgId())
+                            && candidate.time() == previous.time()
+                            && Objects.equals(candidate.value(), previous.value())
+                            && Objects.equals(candidate.itemIndex(), previous.itemIndex()));
+        }
+
+        void add(VersionedEvent update) {
+            if (entries.size() == HISTORY_LIMIT) {
+                lastEvictedCursor = entries.removeFirst().cursor();
+            }
+            entries.addLast(update);
+        }
+
+        void appendSince(long lastCursor, List<VersionedEvent> updates) {
+            if (lastCursor < lastEvictedCursor) {
+                LOGGER.warn("SSE client missed lock door events: cursor={} lastEvictedCursor={}",
+                        lastCursor, lastEvictedCursor);
+            }
+            for (var iterator = entries.descendingIterator(); iterator.hasNext(); ) {
+                VersionedEvent entry = iterator.next();
+                if (entry.cursor() <= lastCursor) {
+                    break;
+                }
+                updates.add(entry);
+            }
+        }
     }
 
     private record VersionedEvent(long cursor, AqaraEvent event, long latestKnownTime) {
