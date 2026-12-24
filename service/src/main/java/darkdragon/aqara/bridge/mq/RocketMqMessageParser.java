@@ -38,7 +38,8 @@ public class RocketMqMessageParser {
             return new ParseResult(msgType, List.of(), "invalid_data");
         }
 
-        for (JsonNode item : data) {
+        for (int index = 0; index < data.size(); index++) {
+            JsonNode item = data.get(index);
             Integer statusCode = parseStatusCode(item.path("statusCode"));
             Long eventTime = parseLong(item.path("time"));
             if (statusCode == null || eventTime == null) {
@@ -63,7 +64,8 @@ public class RocketMqMessageParser {
                     parseTriggerSource(item.path("triggerSource")),
                     text(item, "attach"),
                     msgId,
-                    openId
+                    openId,
+                    AqaraEvent.LOCK_DOOR_RESOURCE.equals(resourceId) && data.size() > 1 ? index : null
             ));
         }
 
