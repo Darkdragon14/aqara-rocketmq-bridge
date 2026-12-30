@@ -25,20 +25,21 @@ public class RocketMqMessageParser {
     public ParseResult parseDetailed(String payload) throws IOException {
         JsonNode root = objectMapper.readTree(payload);
         String msgType = text(root, "msgType");
+        String msgId = text(root, "msgId");
         if (!"resource_report".equals(msgType) && !"spec_report".equals(msgType)) {
-            return new ParseResult(msgType, List.of(), "unsupported_msg_type");
+            return new ParseResult(msgType, msgId, List.of(), "unsupported_msg_type");
         }
 
-        String msgId = text(root, "msgId");
         String openId = text(root, "openId");
         List<AqaraEvent> events = new ArrayList<>();
 
         JsonNode data = root.path("data");
         if (!data.isArray()) {
-            return new ParseResult(msgType, List.of(), "invalid_data");
+            return new ParseResult(msgType, msgId, List.of(), "invalid_data");
         }
 
-        for (JsonNode item : data) {
+        for (int index = 0; index < data.size(); index++) {
+            JsonNode item = data.get(index);
             Integer statusCode = parseStatusCode(item.path("statusCode"));
             Long eventTime = parseLong(item.path("time"));
             if (statusCode == null || eventTime == null) {
@@ -63,18 +64,20 @@ public class RocketMqMessageParser {
                     parseTriggerSource(item.path("triggerSource")),
                     text(item, "attach"),
                     msgId,
-                    openId
+                    openId,
+                    AqaraEvent.LOCK_DOOR_RESOURCE.equals(resourceId) && data.size() > 1 ? index : null
             ));
         }
 
         return new ParseResult(
                 msgType,
+                msgId,
                 List.copyOf(events),
                 events.isEmpty() ? "no_valid_events" : null
         );
     }
 
-    public record ParseResult(String messageType, List<AqaraEvent> events, String ignoredReason) {
+    public record ParseResult(String messageType, String msgId, List<AqaraEvent> events, String ignoredReason) {
 
         public boolean ignored() {
             return events.isEmpty();

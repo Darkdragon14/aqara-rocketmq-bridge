@@ -11,6 +11,48 @@ class EventBroadcasterTest {
     private final EventBroadcaster broadcaster = new EventBroadcaster();
 
     @Test
+    void doorOccurrencesAreOrderedPerReaderWithOnlyTheLatestOrdinaryState() {
+        AqaraEvent first = event("lock", "13.17.85", "4", "first");
+        broadcaster.publish(first);
+        long secondReader = broadcaster.snapshot().cursor();
+        broadcaster.publish(event("lock", "13.88.85", "1", "old"));
+        broadcaster.publish(event("lock", "13.17.85", "4", "second"));
+        broadcaster.publish(event("lock", "13.88.85", "2", "state"));
+        broadcaster.publish(event("lock", "13.17.85", "0", "third"));
+        broadcaster.publish(first);
+
+        AqaraEventBatch batch = broadcaster.batchSince(0).orElseThrow();
+        assertThat(batch.events()).extracting(AqaraEvent::msgId)
+                .containsExactly("first", "second", "state", "third");
+        assertThat(broadcaster.batchSince(secondReader).orElseThrow().events())
+                .extracting(AqaraEvent::msgId).containsExactly("second", "state", "third");
+        assertThat(broadcaster.snapshot().events()).extracting(AqaraEvent::msgId)
+                .containsExactly("state", "third");
+        assertThat(broadcaster.batchSince(batch.cursor())).isEmpty();
+    }
+
+    @Test
+    void doorHistoryIsBoundedIndependentlyPerDevice() {
+        broadcaster.publish(event("other", "13.17.85", "4", "0"));
+        for (int i = 0; i < 257; i++) {
+            broadcaster.publish(event("lock", "13.17.85", "4", Integer.toString(i)));
+        }
+        var events = broadcaster.batchSince(0).orElseThrow().events();
+        assertThat(events).hasSize(257);
+        assertThat(events.get(0).subjectId()).isEqualTo("other");
+        assertThat(events.get(1).msgId()).isEqualTo("1");
+        assertThat(events.get(256).msgId()).isEqualTo("256");
+    }
+
+    @Test
+    void doorReportsWithoutMessageIdsAreNotCollapsed() {
+        AqaraEvent report = event("lock", "13.17.85", "4", null);
+        broadcaster.publish(report);
+        broadcaster.publish(report);
+        assertThat(broadcaster.batchSince(0).orElseThrow().events()).containsExactly(report, report);
+    }
+
+    @Test
     void snapshotKeepsOnlyLatestValuePerKey() {
         broadcaster.publish(event("lumi.one", "3.1.85", "0", "first"));
         broadcaster.publish(event("lumi.one", "3.1.85", "1", "second"));

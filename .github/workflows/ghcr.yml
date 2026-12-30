@@ -37,6 +37,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=${{ github.ref_type == 'tag' && !contains(github.ref_name, '-') }}
           tags: |
             type=sha
             type=ref,event=branch

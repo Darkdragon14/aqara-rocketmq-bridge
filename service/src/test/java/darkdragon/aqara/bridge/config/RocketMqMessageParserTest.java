@@ -3,6 +3,7 @@ package darkdragon.aqara.bridge.config;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import darkdragon.aqara.bridge.model.AqaraEvent;
 import darkdragon.aqara.bridge.mq.RocketMqMessageParser;
+import darkdragon.aqara.bridge.stream.EventBroadcaster;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -12,6 +13,25 @@ import static org.assertj.core.api.Assertions.assertThat;
 class RocketMqMessageParserTest {
 
     private final RocketMqMessageParser parser = new RocketMqMessageParser(new ObjectMapper());
+
+    @Test
+    void identicalDoorItemsRemainDistinctAcrossMessageRedelivery() throws Exception {
+        String payload = """
+                {"msgType":"resource_report","msgId":"same","data":[
+                  {"subjectId":"lock","resourceId":"13.17.85","value":"4","time":"123","statusCode":0},
+                  {"subjectId":"lock","resourceId":"13.17.85","value":"4","time":"123","statusCode":0},
+                  {"subjectId":"lock","resourceId":"13.88.85","value":"1","time":"123","statusCode":0}
+                ]}
+                """;
+        EventBroadcaster broadcaster = new EventBroadcaster();
+        parser.parse(payload).forEach(broadcaster::publish);
+        parser.parse(payload).forEach(broadcaster::publish);
+        var events = broadcaster.batchSince(0).orElseThrow().events();
+        assertThat(events).extracting(AqaraEvent::itemIndex).containsExactly(0, 1, null);
+        ObjectMapper mapper = new ObjectMapper();
+        assertThat(mapper.writeValueAsString(events.get(1))).contains("\"itemIndex\":1");
+        assertThat(mapper.writeValueAsString(events.get(2))).doesNotContain("itemIndex");
+    }
 
     @Test
     void parsesResourceReportPayload() throws Exception {
