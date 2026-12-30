@@ -9,8 +9,15 @@ import org.springframework.web.server.WebFilter;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
+import java.util.Set;
+
 @Component
 public class AuthFilter implements WebFilter {
+
+    // Protect alternate paths WebFlux can decode or strip matrix parameters from.
+    private static final Set<String> PUBLIC_PATHS = Set.of(
+            "/health", "/actuator", "/actuator/health", "/actuator/info"
+    );
 
     private final BridgeProperties bridgeProperties;
 
@@ -20,13 +27,13 @@ public class AuthFilter implements WebFilter {
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
-        if (!"/events".equals(exchange.getRequest().getPath().value())) {
+        if (PUBLIC_PATHS.contains(exchange.getRequest().getPath().pathWithinApplication().value())) {
             return chain.filter(exchange);
         }
 
-        String authorization = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+        var authorization = exchange.getRequest().getHeaders().get(HttpHeaders.AUTHORIZATION);
         String expected = "Bearer " + bridgeProperties.getBridgeToken();
-        if (expected.equals(authorization)) {
+        if (authorization != null && authorization.size() == 1 && expected.equals(authorization.get(0))) {
             return chain.filter(exchange);
         }
 
